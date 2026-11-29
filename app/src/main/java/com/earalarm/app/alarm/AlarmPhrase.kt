@@ -1,7 +1,6 @@
 package com.earalarm.app.alarm
 
 import com.earalarm.app.data.model.RepeatDays
-import java.time.DayOfWeek
 import java.time.LocalTime
 import java.time.ZonedDateTime
 
@@ -10,8 +9,8 @@ internal data class AlarmPhrase(val time: LocalTime, val repeatDays: RepeatDays,
 private val requestEnding = Regex("""\s*(?:알람(?:을)?\s*(?:(?:맞춰|설정해)\s*줘)?|깨워\s*줘|알려\s*줘)[.!?]?$""")
 private val relativeTime = Regex("""(?:지금부터\s*)?(?:(\d{1,3})\s*시간\s*)?(?:(\d{1,5})\s*분\s*)?(?:뒤|후)(?:에)?""")
 private val dayPrefix = Regex("""^(오늘|내일|모레|매일|평일|주말)\s*""")
-private val weeklyPrefix = Regex("""^매주\s*([월화수목금토일](?:요일)?(?:(?:\s*[,·/]\s*|\s+)[월화수목금토일](?:요일)?)*)\s*""")
-private val timeOfDay = Regex("""(?:(오전|오후|아침|저녁)\s*)?(\d{1,2})(?:\s*시(?:\s*(\d{1,2})\s*분)?|:(\d{2}))\s*에?""")
+private val weeklyPrefix = Regex("""^매주\s*([월화수목금토일](?:요일)?(?:(?:\s*[,·/]\s*|\s*)[월화수목금토일](?:요일)?)*)\s*""")
+private val timeOfDay = Regex("""(?:(오전|오후|아침|저녁)\s*)?(\d{1,2})(?:\s*시(?:\s*(?:(\d{1,2})\s*분|(반)))?|:(\d{2}))\s*에?""")
 private val weekdays = "월화수목금토일"
 
 internal fun parseAlarmPhrase(input: String, now: ZonedDateTime): AlarmPhrase {
@@ -26,11 +25,11 @@ internal fun parseAlarmPhrase(input: String, now: ZonedDateTime): AlarmPhrase {
     val prefix = dayPrefix.find(text)
     val weekly = weeklyPrefix.find(text)
     val clock = text.drop((prefix?.value ?: weekly?.value).orEmpty().length)
-    val (period, hourText, minuteText, colonMinute) = requireNotNull(timeOfDay.matchEntire(clock)) {
+    val (period, hourText, minuteText, halfHour, colonMinute) = requireNotNull(timeOfDay.matchEntire(clock)) {
         "시간을 알아보지 못했어. ‘내일 오전 7시’처럼 입력해 줘."
     }.destructured
     val hour = hourText.toInt()
-    val minute = minuteText.ifEmpty { colonMinute }.ifEmpty { "0" }.toInt()
+    val minute = if (halfHour.isNotEmpty()) 30 else minuteText.ifEmpty { colonMinute }.ifEmpty { "0" }.toInt()
     require(minute in 0..59 && (if (period.isEmpty()) hour in 0..23 else hour in 1..12)) {
         "입력한 시각을 확인해 줘."
     }
@@ -49,8 +48,8 @@ internal fun parseAlarmPhrase(input: String, now: ZonedDateTime): AlarmPhrase {
             return onceAt(target)
         }
         else -> weekly?.groupValues?.get(1)?.let { dayText ->
-            val mask = dayText.filter { it in weekdays }.fold(0) { bits, day ->
-                bits or RepeatDays.bit(DayOfWeek.of(weekdays.indexOf(day) + 1))
+            val mask = dayText.replace("요일", "").filter { it in weekdays }.fold(0) { bits, day ->
+                bits or (1 shl weekdays.indexOf(day))
             }
             RepeatDays(mask)
         } ?: RepeatDays.NONE
@@ -58,5 +57,5 @@ internal fun parseAlarmPhrase(input: String, now: ZonedDateTime): AlarmPhrase {
     return AlarmPhrase(time, days)
 }
 
-private fun onceAt(target: ZonedDateTime) =
+internal fun onceAt(target: ZonedDateTime) =
     AlarmPhrase(target.toLocalTime(), RepeatDays.NONE, target.toInstant().toEpochMilli())

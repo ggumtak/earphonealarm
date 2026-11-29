@@ -2,6 +2,7 @@ package com.earalarm.app.ui.settings
 
 import android.Manifest
 import android.app.NotificationManager
+import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -21,6 +22,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.pointerInput
@@ -85,12 +87,20 @@ fun openAppSettings(context: Context) {
     context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}")))
 }
 
+private fun openSystemSetting(context: Context, intent: Intent) {
+    try {
+        context.startActivity(intent)
+    } catch (_: ActivityNotFoundException) {
+        openAppSettings(context)
+    }
+}
+
 fun openNotificationSettings(context: Context) {
-    context.startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName))
+    openSystemSetting(context, Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName))
 }
 
 fun openExactAlarmSettings(context: Context) {
-    if (Build.VERSION.SDK_INT >= 31) context.startActivity(Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, Uri.parse("package:${context.packageName}")))
+    if (Build.VERSION.SDK_INT >= 31) openSystemSetting(context, Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, Uri.parse("package:${context.packageName}")))
     else openAppSettings(context)
 }
 
@@ -111,6 +121,8 @@ fun SettingsScreen(
     var refresh by remember { mutableIntStateOf(0) }
     val status = remember(permissions, refresh) { PermissionStatus.read(context) }
     val preview = rememberSoundPreview()
+    var showGuide by rememberSaveable { mutableStateOf(false) }
+    var removeSound by rememberSaveable { mutableStateOf<String?>(null) }
     // 앱은 시스템 음량을 바꾸지 않고 미디어 음량으로 재생하므로 현재 값을 보여 준다. 화면이 보이는 동안 1초마다 갱신.
     val audioManager = remember { context.getSystemService(AudioManager::class.java) }
     var mediaVolume by remember { mutableIntStateOf(-1) }
@@ -129,12 +141,21 @@ fun SettingsScreen(
         check(added != null) { "이 파일의 지속적인 읽기 권한을 얻지 못했어요. 다른 파일을 선택해 주세요." }
         repo.setDefaultSound(SoundRef.Custom(added.uri))
     } }
+    var notificationDenied by rememberSaveable { mutableStateOf(false) }
+    var bluetoothDenied by rememberSaveable { mutableStateOf(false) }
     val notificationRequest = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (!granted) openNotificationSettings(context) else refresh++
+        notificationDenied = !granted
+        refresh++
     }
     val bluetoothRequest = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         app.earphoneDetector.refresh()
-        if (!granted) openAppSettings(context) else refresh++
+        bluetoothDenied = !granted
+        refresh++
+    }
+
+    fun requestBluetooth() {
+        if (bluetoothDenied) openAppSettings(context)
+        else if (Build.VERSION.SDK_INT >= 31) bluetoothRequest.launch(Manifest.permission.BLUETOOTH_CONNECT)
     }
 
     // 아래 메인 화면으로 터치가 새지 않도록 pointerInput을 둔다. Surface로 기본 글자색(contentColor)도 밝게 맞춘다.
@@ -144,31 +165,32 @@ fun SettingsScreen(
                 IconButton(onClick = onBack) { Icon(AppIcons.Back, "뒤로", Modifier.size(26.dp)) }
                 Text("설정", fontSize = 22.sp, modifier = Modifier.padding(start = 4.dp))
             }
-            Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+            Column(Modifier.align(Alignment.CenterHorizontally).widthIn(max = 620.dp).fillMaxSize().verticalScroll(rememberScrollState())) {
+                AppUpdateSection(packageInfo.versionName.orEmpty(), packageInfo.longVersionCode)
                 SectionTitle("이어폰")
                 SettingRow(
                     title = when (earphone) {
                         is EarphoneState.Connected -> earphone.deviceName ?: stringResource(R.string.earphone_connected)
+                        EarphoneState.BluetoothPermissionNeeded -> "블루투스 기기 확인"
                         EarphoneState.Disconnected -> stringResource(R.string.earphone_disconnected)
                     },
                     value = when (earphone) {
-                        is EarphoneState.Connected -> stringResource(earphone.type.labelRes) + " · 이 기기로 알람이 울려요"
-                        EarphoneState.Disconnected -> "알람이 울릴 때 아래 설정대로 동작해요"
+                        is EarphoneState.Connected -> stringResource(earphone.type.labelRes) + " 연결됨 · 울릴 때 출력을 확인해요"
+                        EarphoneState.BluetoothPermissionNeeded -> "눌러서 주변 기기 권한 허용"
+                        EarphoneState.Disconnected -> null
                     },
                     valueColor = if (earphone is EarphoneState.Connected) EarAlarmColors.TealBright else EarAlarmColors.DisconnectedContent,
+                    onClick = if (earphone == EarphoneState.BluetoothPermissionNeeded && Build.VERSION.SDK_INT >= 31)
+                        ::requestBluetooth else null,
                     leading = if (earphone is EarphoneState.Connected) AppIcons.Headphones else AppIcons.SpeakerOff,
                 )
                 ChoiceRow("이어폰이 없을 때", settings.noEarphoneAction, NoEarphoneAction.values().toList(), { context.getString(it.labelRes) },
                     description = settings.noEarphoneAction.descriptionRes?.let { context.getString(it) }) { run { repo.setNoEarphoneAction(it) } }
 
-                SectionTitle("알람음")
-                SoundChoiceRow(settings.defaultSound, sounds, preview = preview, previewVolume = settings.volumePercent, footer = {
-                    TextButton(onClick = { picker.launch(arrayOf("audio/*")) }, modifier = Modifier.padding(top = 8.dp)) {
-                        Icon(AppIcons.Plus, null, Modifier.size(18.dp), tint = EarAlarmColors.TealBright)
-                        Spacer(Modifier.width(8.dp))
-                        Text("기기에서 음악 파일 추가", color = EarAlarmColors.TealBright)
-                    }
-                }) { run { repo.setDefaultSound(it) } }
+                SectionTitle("소리")
+                SoundChoiceRow(settings.defaultSound, sounds, preview = preview, previewVolume = settings.volumePercent) {
+                    run { repo.setDefaultSound(it) }
+                }
                 VolumeRow(settings.volumePercent, preview = { preview.playOrAdjust(settings.defaultSound, it) }) { run { repo.setVolume(it) } }
                 if (mediaVolume >= 0) {
                     val silent = mediaVolume == 0
@@ -184,7 +206,7 @@ fun SettingsScreen(
                     onClick = { picker.launch(arrayOf("audio/*")) })
                 sounds.forEach { sound ->
                     SettingRow(sound.displayName, description = "내 음악", trailing = {
-                        IconButton(onClick = { run { app.soundRepository.remove(sound) } }) { Icon(AppIcons.Delete, "${sound.displayName} 삭제", tint = EarAlarmColors.TextMuted) }
+                        IconButton(onClick = { removeSound = sound.uri }) { Icon(AppIcons.Delete, "${sound.displayName} 삭제", tint = EarAlarmColors.TextMuted) }
                     })
                 }
 
@@ -204,14 +226,14 @@ fun SettingsScreen(
 
                 SectionTitle("권한")
                 PermissionRow("알림 표시", "알람 화면과 종료 버튼을 띄우는 데 필요해요", status.notifications) {
-                    if (Build.VERSION.SDK_INT >= 33) notificationRequest.launch(Manifest.permission.POST_NOTIFICATIONS) else openNotificationSettings(context)
+                    if (Build.VERSION.SDK_INT >= 33 && !notificationDenied) notificationRequest.launch(Manifest.permission.POST_NOTIFICATIONS) else openNotificationSettings(context)
                 }
                 PermissionRow("정확한 알람", "정해진 시각에 정확히 울리게 해요", status.exactAlarm) { openExactAlarmSettings(context) }
                 if (Build.VERSION.SDK_INT >= 34) PermissionRow("잠금 화면 알람", "잠긴 화면 위로 알람 화면을 띄워요", status.fullScreen) {
-                    context.startActivity(Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT, Uri.parse("package:${context.packageName}")))
+                    openSystemSetting(context, Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT, Uri.parse("package:${context.packageName}")))
                 }
                 if (Build.VERSION.SDK_INT >= 31) PermissionRow("블루투스 이어폰 확인", "이어폰과 스피커를 구분하는 데 필요해요", status.bluetooth) {
-                    bluetoothRequest.launch(Manifest.permission.BLUETOOTH_CONNECT)
+                    requestBluetooth()
                 }
                 PermissionRow("배터리 최적화 제외", "절전 중에도 알람이 끊기지 않게 해요", status.battery) {
                     @Suppress("BatteryLife")
@@ -219,8 +241,8 @@ fun SettingsScreen(
                     runCatching { context.startActivity(request) }.onFailure { context.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) }
                 }
 
-                SectionTitle("알아 두기")
-                Column(Modifier.padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                SettingRow("알람 사용 안내", value = if (showGuide) "접기" else "펼치기", onClick = { showGuide = !showGuide })
+                if (showGuide) Column(Modifier.padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     listOf(
                         "이어폰 소리는 휴대폰 미디어 음량의 영향을 받아요. 미디어 음량이 0이면 소리가 나지 않아요.",
                         "유선 헤드폰, USB 헤드셋, 이어폰으로 식별되는 블루투스 장치에서 소리가 나요.",
@@ -228,12 +250,17 @@ fun SettingsScreen(
                         "앱을 닫아도 예약된 시간에 울려요. 기기를 재부팅하면 진행 중이던 타이머는 초기화돼요.",
                     ).forEach { Text("• $it", color = EarAlarmColors.TextMuted, fontSize = 14.sp) }
                 }
-                SectionTitle("앱 업데이트")
-                AppUpdateSection(packageInfo.versionName.orEmpty(), packageInfo.longVersionCode)
                 Spacer(Modifier.height(32.dp))
             }
         }
     }
+    sounds.firstOrNull { it.uri == removeSound }?.let { sound ->
+        AlertDialog(onDismissRequest = { removeSound = null }, title = { Text("내 음악에서 삭제할까요?") },
+            text = { Text("‘${sound.displayName}’을 쓰는 알람은 기본 알람음으로 바뀌어요. 기기의 음악 파일은 보관돼요.") },
+            confirmButton = { TextButton(onClick = { removeSound = null; run { app.soundRepository.remove(sound) } }) { Text("삭제") } },
+            dismissButton = { TextButton(onClick = { removeSound = null }) { Text("취소") } })
+    }
+
 }
 
 @Composable

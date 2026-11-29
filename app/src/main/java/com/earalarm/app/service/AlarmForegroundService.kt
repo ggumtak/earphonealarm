@@ -165,10 +165,10 @@ class AlarmForegroundService : Service() {
         fun command(action: String) = PendingIntent.getService(this, 0,
             controlIntent(this, action, current), PendingIntent.FLAG_IMMUTABLE)
         val builder = NotificationCompat.Builder(this, CHANNEL).setSmallIcon(R.drawable.ic_notification)
-            .setContentTitle(title).setContentText("눌러서 알람 끄기 또는 다시 울림")
+            .setContentTitle(title).setContentText(if (allowSnooze) "눌러서 끄기 또는 다시 울림" else "눌러서 끄기")
             .setCategory(NotificationCompat.CATEGORY_ALARM).setPriority(NotificationCompat.PRIORITY_HIGH)
             .setOngoing(true).setSilent(true).setContentIntent(open).setFullScreenIntent(open, true)
-            .addAction(0, "알람 끄기", command(STOP))
+            .addAction(0, if (current.id == 0L) "타이머 끄기" else "알람 끄기", command(STOP))
         if (allowSnooze) builder.addAction(0, "다시 울림", command(SNOOZE))
         return builder.build()
     }

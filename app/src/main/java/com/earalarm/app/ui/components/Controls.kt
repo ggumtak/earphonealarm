@@ -1,15 +1,10 @@
 package com.earalarm.app.ui.components
 
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -18,12 +13,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.earalarm.app.data.local.CustomSoundEntity
@@ -35,55 +30,6 @@ import java.time.Duration
 import java.time.LocalTime
 import java.time.format.DateTimeFormatter
 import java.util.Locale
-
-/** 스크린샷의 둥근 원형 버튼. [filled]면 청록으로 채운 주 버튼 */
-@OptIn(ExperimentalFoundationApi::class)
-@Composable
-fun CircleButton(
-    onClick: () -> Unit,
-    contentDescription: String,
-    modifier: Modifier = Modifier,
-    size: Dp = 76.dp,
-    filled: Boolean = false,
-    highlighted: Boolean = false,
-    enabled: Boolean = true,
-    onLongClick: (() -> Unit)? = null,
-    content: @Composable () -> Unit,
-) {
-    val haptic = LocalHapticFeedback.current
-    val alpha = if (enabled) 1f else 0.38f
-    Box(
-        modifier
-            .size(size)
-            .clip(CircleShape)
-            .background(
-                when {
-                    filled -> EarAlarmColors.Teal.copy(alpha = alpha)
-                    highlighted -> EarAlarmColors.Teal.copy(alpha = 0.3f)
-                    else -> Color.Transparent
-                }
-            )
-            .then(if (filled) Modifier else Modifier.border(BorderStroke(1.5.dp, EarAlarmColors.Teal.copy(alpha = alpha)), CircleShape))
-            .combinedClickable(
-                enabled = enabled,
-                role = Role.Button,
-                onClickLabel = contentDescription,
-                onLongClick = onLongClick?.let { action -> { haptic.performHapticFeedback(HapticFeedbackType.LongPress); action() } },
-                onClick = onClick,
-            ),
-        contentAlignment = Alignment.Center,
-    ) {
-        CompositionLocalProvider(LocalContentColor provides EarAlarmColors.Text.copy(alpha = alpha)) { content() }
-    }
-}
-
-@Composable
-fun CircleIconButton(icon: ImageVector, contentDescription: String, onClick: () -> Unit, modifier: Modifier = Modifier,
-                     filled: Boolean = false, highlighted: Boolean = false, enabled: Boolean = true) {
-    CircleButton(onClick, contentDescription, modifier, filled = filled, highlighted = highlighted, enabled = enabled) {
-        Icon(icon, contentDescription, Modifier.size(32.dp))
-    }
-}
 
 @Composable
 fun appSwitchColors() = SwitchDefaults.colors(
@@ -124,8 +70,8 @@ fun SettingRow(title: String, modifier: Modifier = Modifier, value: String? = nu
 
 @Composable
 fun ToggleRow(title: String, checked: Boolean, description: String? = null, onChange: (Boolean) -> Unit) {
-    SettingRow(title, description = description, onClick = { onChange(!checked) }) {
-        Switch(checked = checked, onCheckedChange = onChange, colors = appSwitchColors())
+    SettingRow(title, Modifier.toggleable(checked, role = Role.Switch, onValueChange = onChange), description = description) {
+        Switch(checked = checked, onCheckedChange = null, colors = appSwitchColors())
     }
 }
 
@@ -136,17 +82,17 @@ fun ToggleRow(title: String, checked: Boolean, description: String? = null, onCh
  */
 @Composable
 fun <T> ChoiceRow(title: String, selected: T, values: List<T>, label: (T) -> String, description: String? = null,
-                  leading: ImageVector? = null, footer: (@Composable () -> Unit)? = null,
+                  leading: ImageVector? = null,
                   onPreview: ((T) -> Unit)? = null, onPreviewEnd: (() -> Unit)? = null, onSelect: (T) -> Unit) {
     var open by remember { mutableStateOf(false) }
     SettingRow(title, value = label(selected), description = description, leading = leading, onClick = { open = true })
-    if (open) ChoiceDialog(title, selected, values, label, onDismiss = { open = false }, footer = footer,
+    if (open) ChoiceDialog(title, selected, values, label, onDismiss = { open = false },
         onPreview = onPreview, onPreviewEnd = onPreviewEnd) { open = false; onSelect(it) }
 }
 
 @Composable
 fun <T> ChoiceDialog(title: String, selected: T, values: List<T>, label: (T) -> String, onDismiss: () -> Unit,
-                     footer: (@Composable () -> Unit)? = null, onPreview: ((T) -> Unit)? = null,
+                     onPreview: ((T) -> Unit)? = null,
                      onPreviewEnd: (() -> Unit)? = null, onSelect: (T) -> Unit) {
     val previewing = onPreview != null
     var pending by remember { mutableStateOf(selected) }
@@ -176,7 +122,6 @@ fun <T> ChoiceDialog(title: String, selected: T, values: List<T>, label: (T) -> 
                         Text(label(value), style = MaterialTheme.typography.bodyLarge)
                     }
                 }
-                footer?.invoke()
             }
         },
         confirmButton = {
@@ -195,7 +140,7 @@ fun VolumeRow(value: Int, preview: ((Int) -> Unit)? = null, onSet: (Int) -> Unit
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text("음량", Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge, fontSize = 17.sp)
             Text("${draft.toInt()}%", color = EarAlarmColors.TealBright)
-            if (preview != null) IconButton(onClick = { preview(draft.toInt()) }, Modifier.size(36.dp)) {
+            if (preview != null) IconButton(onClick = { preview(draft.toInt()) }, Modifier.size(48.dp)) {
                 Icon(AppIcons.Speaker, "미리 듣기", Modifier.size(22.dp), tint = EarAlarmColors.TealBright)
             }
         }
@@ -203,7 +148,7 @@ fun VolumeRow(value: Int, preview: ((Int) -> Unit)? = null, onSet: (Int) -> Unit
             val changed = it.toInt() != draft.toInt()
             draft = it
             if (changed) preview?.invoke(it.toInt())
-        }, valueRange = 0f..100f, onValueChangeFinished = { onSet(draft.toInt()) },
+        }, modifier = Modifier.semantics { contentDescription = "알람 음량"; stateDescription = "${draft.toInt()}%" }, valueRange = 0f..100f, onValueChangeFinished = { onSet(draft.toInt()) },
             colors = SliderDefaults.colors(thumbColor = EarAlarmColors.TealBright, activeTrackColor = EarAlarmColors.Teal,
                 inactiveTrackColor = EarAlarmColors.Field))
     }
@@ -211,31 +156,37 @@ fun VolumeRow(value: Int, preview: ((Int) -> Unit)? = null, onSet: (Int) -> Unit
 
 @Composable
 fun SoundChoiceRow(selected: SoundRef, sounds: List<CustomSoundEntity>, preview: SoundPreview? = null, previewVolume: Int = 70,
-                   footer: (@Composable () -> Unit)? = null, onSelect: (SoundRef) -> Unit) {
+                   onSelect: (SoundRef) -> Unit) {
     val context = LocalContext.current
     val choices = listOf<SoundRef>(SoundRef.SystemDefault) + BuiltInSounds.all.map { SoundRef.BuiltIn(it.resName) } + sounds.map { SoundRef.Custom(it.uri) }
     ChoiceRow("알람음", selected, choices, { ref -> when (ref) {
         SoundRef.SystemDefault -> "시스템 기본 알람음"
         is SoundRef.BuiltIn -> BuiltInSounds.all.firstOrNull { it.resName == ref.resName }?.let { context.getString(it.labelRes) } ?: "기본 알람음"
         is SoundRef.Custom -> sounds.firstOrNull { it.uri == ref.uri }?.displayName ?: "내 음악"
-    } }, footer = footer, onPreview = preview?.let { p -> { ref: SoundRef -> p.play(ref, previewVolume); Unit } },
+    } }, onPreview = preview?.let { p -> { ref: SoundRef -> p.play(ref, previewVolume); Unit } },
         onPreviewEnd = preview?.let { p -> { p.stop() } }, onSelect = onSelect)
 }
 
-/** "6:00" 과 "AM"을 나눠서 돌려준다. 24시간 형식이면 두 번째 값은 빈 문자열 */
-fun splitTime(time: LocalTime, use24Hour: Boolean, seconds: Boolean = false): Pair<String, String> =
-    if (use24Hour) time.format(DateTimeFormatter.ofPattern(if (seconds) "HH:mm:ss" else "HH:mm")) to ""
-    else time.format(DateTimeFormatter.ofPattern(if (seconds) "h:mm:ss" else "h:mm")) to
-        time.format(DateTimeFormatter.ofPattern("a", Locale.US))
+private val shortClock = DateTimeFormatter.ofPattern("a h:mm", Locale.KOREAN)
+private val fullClock = DateTimeFormatter.ofPattern("a h:mm:ss", Locale.KOREAN)
+private val short24 = DateTimeFormatter.ofPattern("HH:mm", Locale.KOREAN)
+private val full24 = DateTimeFormatter.ofPattern("HH:mm:ss", Locale.KOREAN)
 
-/** "3시간 20분" 처럼 남은 시간을 짧게 표시. 1분 미만은 "1분 이내" */
+fun clockText(time: LocalTime, use24Hour: Boolean, seconds: Boolean = false): String = time.format(
+    if (use24Hour) { if (seconds) full24 else short24 } else { if (seconds) fullClock else shortClock }
+)
+
 fun formatDuration(duration: Duration): String {
-    val minutes = (duration.seconds + 59) / 60
-    if (minutes < 1) return "1분 이내"
-    val days = minutes / 1440; val hours = minutes / 60 % 24; val mins = minutes % 60
+    if (duration.isNegative || duration.isZero) return "잠시"
+    val seconds = duration.seconds + if (duration.nano > 0) 1 else 0
+    if (seconds < 60) return "${seconds}초"
+    val minutes = (seconds + 59) / 60
+    val days = minutes / 1440
+    val hours = minutes / 60 % 24
+    val mins = minutes % 60
     return buildList {
         if (days > 0) add("${days}일")
         if (hours > 0) add("${hours}시간")
-        if (mins > 0 && days == 0L) add("${mins}분")
+        if (mins > 0) add("${mins}분")
     }.joinToString(" ")
 }

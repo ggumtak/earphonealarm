@@ -40,6 +40,7 @@ fun EarphoneStatusChip(state: EarphoneState, onClick: () -> Unit, modifier: Modi
             Spacer(Modifier.width(6.dp))
             val text = when (state) {
                 is EarphoneState.Connected -> state.deviceName ?: stringResource(R.string.earphone_connected)
+                EarphoneState.BluetoothPermissionNeeded -> "블루투스 확인 필요"
                 EarphoneState.Disconnected -> stringResource(R.string.earphone_disconnected)
             }
             Text(text, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)

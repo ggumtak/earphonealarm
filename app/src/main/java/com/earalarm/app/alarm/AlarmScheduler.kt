@@ -11,6 +11,9 @@ import android.os.SystemClock
 import com.earalarm.app.MainActivity
 import com.earalarm.app.data.local.AlarmEntity
 import com.earalarm.app.data.repository.AlarmRepository
+import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.sync.Mutex
@@ -23,6 +26,11 @@ class AlarmScheduler(private val context: Context, private val repository: Alarm
     data class Delivery(val id: Long, val scheduleUpdateFailed: Boolean = false)
     data class TimerState(val remaining: Long, val total: Long, val deadlineElapsedRealtime: Long?) {
         val running: Boolean get() = deadlineElapsedRealtime != null
+
+        fun canAdjust(left: Long, delta: Long) = left > 0 && delta in -MAX_TIMER..MAX_TIMER && left + delta in 1_000..MAX_TIMER
+
+        fun remainingAt(elapsed: Long): Long =
+            deadlineElapsedRealtime?.let { (it - elapsed).coerceIn(0, remaining) } ?: remaining
     }
 
     // A null token identifies a pending intent created by an older app version.
@@ -71,7 +79,10 @@ class AlarmScheduler(private val context: Context, private val repository: Alarm
         if (key == TIMER) {
             manager.setExactAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, schedule.at, operation)
         } else {
-            val show = PendingIntent.getActivity(context, 0, Intent(context, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
+            val showIntent = Intent(context, MainActivity::class.java).apply {
+                if (key != "snooze/0") action = MainActivity.SHOW_ALARMS
+            }
+            val show = PendingIntent.getActivity(context, 0, showIntent, PendingIntent.FLAG_IMMUTABLE)
             manager.setAlarmClock(AlarmManager.AlarmClockInfo(schedule.at, show), operation)
         }
     }
@@ -171,6 +182,19 @@ class AlarmScheduler(private val context: Context, private val repository: Alarm
                 if (firstFailure == null) firstFailure = e
             }
         }
+        if (!afterBoot) {
+            // Exact-alarm access and app updates can drop OS registrations while our deadlines survive.
+            for (key in prefs.all.keys.filter { it == TIMER || it.startsWith("snooze/") }) {
+                try {
+                    val saved = read(key) ?: continue
+                    if (reapply || operation(key, saved, existingOnly = true) == null) {
+                        scheduleOperation(key, saved, checkNotNull(operation(key, saved)))
+                    }
+                } catch (e: Exception) {
+                    if (firstFailure == null) firstFailure = e
+                }
+            }
+        }
         firstFailure?.let { throw it }
     }
 
@@ -182,20 +206,34 @@ class AlarmScheduler(private val context: Context, private val repository: Alarm
         return TimerState(remaining, maxOf(values["timerTotal"] as? Long ?: 0L, remaining), at)
     }
 
+    val timerChanges = callbackFlow {
+        val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+            if (key == null || key == TIMER || key == "timerPaused" || key == "timerTotal") trySend(timerState())
+        }
+        prefs.registerOnSharedPreferenceChangeListener(listener)
+        trySend(timerState())
+        awaitClose { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
+    }.conflate()
+
     suspend fun startTimer(duration: Long) = mutate {
         require(duration in 1..MAX_TIMER) { "타이머는 1분부터 7일 이내로 입력해 주세요" }
         val timer = timerState()
-        if (timer.running) return@mutate
-        val total = if (timer.remaining > 0) maxOf(timer.total, duration) else duration
-        register(TIMER, SystemClock.elapsedRealtime() + duration, total)
+        if (timer.running || timer.remaining > 0) return@mutate
+        register(TIMER, SystemClock.elapsedRealtime() + duration, duration)
+    }
+
+    suspend fun resumeTimer() = mutate {
+        val timer = timerState()
+        if (!timer.running && timer.remaining > 0) {
+            register(TIMER, SystemClock.elapsedRealtime() + timer.remaining, timer.total)
+        }
     }
 
     /** An expired timer belongs to its pending delivery, even if it hasn't reached the receiver yet. */
     suspend fun adjustTimer(delta: Long) = mutate {
         val timer = timerState()
-        if (timer.remaining <= 0 || delta !in -MAX_TIMER..MAX_TIMER) return@mutate
+        if (!timer.canAdjust(timer.remaining, delta)) return@mutate
         val remaining = timer.remaining + delta
-        if (remaining !in 1_000..MAX_TIMER) return@mutate
         val total = (timer.total + delta).coerceAtLeast(remaining)
         if (timer.running) {
             register(TIMER, SystemClock.elapsedRealtime() + remaining, total)
