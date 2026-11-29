@@ -11,12 +11,13 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
@@ -40,7 +41,7 @@ internal fun AppUpdateSection(version: String, build: Long) {
         try {
             val release = ReleaseChecker.check()
             update = release.takeIf { it.isNewerThan(version) }
-            message = if (update == null) "설치된 버전이 최신 공개 버전과 같거나 더 새로워요."
+            message = if (update == null) "사용할 수 있는 새 버전이 없어요."
                 else "새 버전 v${release.version}이 있어요."
         } catch (e: CancellationException) {
             throw e
@@ -51,35 +52,34 @@ internal fun AppUpdateSection(version: String, build: Long) {
         }
     }
 
-    LaunchedEffect(version) { checkForUpdates() }
-
-    Column(
-        Modifier.fillMaxWidth().padding(horizontal = 20.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        Text("설치된 버전 v$version ($build)", color = EarAlarmColors.Text, fontSize = 15.sp)
-        if (message.isNotEmpty()) Text(message, color = EarAlarmColors.TextMuted, fontSize = 13.sp)
-        OutlinedButton(
-            enabled = !checking,
-            colors = ButtonDefaults.outlinedButtonColors(contentColor = EarAlarmColors.TealBright),
-            onClick = {
-                val release = update
-                if (release == null) {
-                    scope.launch { checkForUpdates() }
-                } else {
-                    try {
-                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(release.pageUrl)))
-                    } catch (_: ActivityNotFoundException) {
-                        message = "릴리스 페이지를 열 브라우저를 찾을 수 없어요."
+    Surface(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+        shape = MaterialTheme.shapes.large, color = EarAlarmColors.Sheet) {
+        Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text("앱 업데이트", style = MaterialTheme.typography.titleMedium)
+            Text("설치된 버전 v$version ($build)", color = EarAlarmColors.TextMuted, style = MaterialTheme.typography.bodySmall)
+            if (message.isNotEmpty()) Text(message, color = EarAlarmColors.TextMuted, fontSize = 13.sp)
+            OutlinedButton(
+                enabled = !checking,
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = EarAlarmColors.TealBright),
+                onClick = {
+                    val release = update
+                    if (release == null) {
+                        scope.launch { checkForUpdates() }
+                    } else {
+                        try {
+                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(release.pageUrl)))
+                        } catch (_: ActivityNotFoundException) {
+                            message = "릴리스 페이지를 열 브라우저를 찾을 수 없어요."
+                        }
                     }
-                }
-            },
-        ) {
-            Text(when {
-                checking -> "업데이트 확인 중…"
-                update != null -> "브라우저에서 새 버전 보기"
-                else -> "업데이트 확인"
-            })
+                },
+            ) {
+                Text(when {
+                    checking -> "업데이트 확인 중…"
+                    update != null -> "브라우저에서 새 버전 보기"
+                    else -> "업데이트 확인"
+                })
+            }
         }
     }
 }

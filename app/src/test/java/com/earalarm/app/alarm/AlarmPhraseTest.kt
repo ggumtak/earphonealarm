@@ -27,6 +27,18 @@ class AlarmPhraseTest {
         assertNull(weekday.onceAtMillis)
     }
 
+    @Test fun fullWeekdayNamesDoNotAddSunday() {
+        assertEquals(0b0000100, parseAlarmPhrase("매주 수요일 오전 7시", now).repeatDays.mask)
+        assertEquals(0b0010101, parseAlarmPhrase("매주 월요일, 수요일, 금요일 오후 6시", now).repeatDays.mask)
+        assertEquals(0b1000001, parseAlarmPhrase("매주 일요일·월요일 오전 9시", now).repeatDays.mask)
+    }
+
+    @Test fun understandsCompactWeekdaysAndHalfHours() {
+        val parsed = parseAlarmPhrase("매주 월수금 오후 7시 반", now)
+        assertEquals(0b0010101, parsed.repeatDays.mask)
+        assertEquals(LocalTime.of(19, 30), parsed.time)
+    }
+
     @Test fun relativeAlarmKeepsTheExactDelay() {
         val phrase = parseAlarmPhrase("1시간 30분 뒤에 알려줘", now)
         assertEquals(Instant.parse("2026-11-20T23:10:15Z").toEpochMilli(), phrase.onceAtMillis)

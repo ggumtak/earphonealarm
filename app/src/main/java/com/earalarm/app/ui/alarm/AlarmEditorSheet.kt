@@ -21,14 +21,21 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.earalarm.app.alarm.AlarmPhrase
+import com.earalarm.app.alarm.onceAt
 import com.earalarm.app.alarm.parseAlarmPhrase
+import com.earalarm.app.appContainer
+import com.earalarm.app.ui.settings.openExactAlarmSettings
 import com.earalarm.app.data.local.AlarmEntity
 import com.earalarm.app.data.local.CustomSoundEntity
 import com.earalarm.app.data.local.repeatDays
@@ -43,7 +50,6 @@ import com.earalarm.app.ui.components.VolumeRow
 import com.earalarm.app.ui.components.rememberSoundPreview
 import com.earalarm.app.ui.theme.AppIcons
 import com.earalarm.app.ui.theme.EarAlarmColors
-import kotlinx.coroutines.launch
 import java.time.DayOfWeek
 import java.time.Instant
 import java.time.LocalTime
@@ -53,66 +59,86 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 /** 시간 선택 시트. 스크린샷처럼 시계 다이얼 + 취소/OK, 아래에 반복·메모·알람음 */
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun AlarmEditorSheet(
     initial: AlarmEntity,
     settings: AlarmSettings,
     sounds: List<CustomSoundEntity>,
+    saving: Boolean,
+    saveError: String?,
     onDismiss: () -> Unit,
     onSave: (AlarmEntity) -> Unit,
     onDelete: (() -> Unit)?,
 ) {
     val context = LocalContext.current
     val preview = rememberSoundPreview()
-    var alarm by remember(initial) { mutableStateOf(initial) }
+    var alarm by rememberSaveable(initial) { mutableStateOf(initial) }
     // 메모·알람음·빠른 반복은 기본으로 접어 두어 시트를 낮게 유지한다. 이미 값이 있으면 펼쳐서 보여 준다.
-    var more by remember(initial) { mutableStateOf(initial.label.isNotBlank() || initial.useCustomSound) }
+    var more by rememberSaveable(initial) { mutableStateOf(initial.label.isNotBlank() || initial.useCustomSound) }
     var phraseOpen by rememberSaveable(initial.id) { mutableStateOf(false) }
     var phrase by rememberSaveable(initial.id) { mutableStateOf("") }
-    var phraseError by remember { mutableStateOf<String?>(null) }
+    var phraseError by rememberSaveable(initial) { mutableStateOf<String?>(null) }
     val focus = LocalFocusManager.current
-    val initialTime = remember(initial) {
-        initial.onceAtMillis?.let { Instant.ofEpochMilli(it).atZone(ZoneId.systemDefault()).toLocalTime() }
-            ?: LocalTime.of(initial.hour, initial.minute)
-    }
-    var selectedTime by remember(initial) { mutableStateOf(initialTime) }
-    var pickerRevision by remember(initial) { mutableIntStateOf(0) }
+    val compact = LocalConfiguration.current.screenHeightDp < 520
+    var numeric by rememberSaveable(initial) { mutableStateOf(compact) }
+    var pickerRevision by rememberSaveable(initial) { mutableIntStateOf(0) }
     val picker = key(initial.id, pickerRevision) {
-        rememberTimePickerState(selectedTime.hour, selectedTime.minute, settings.use24Hour)
+        val local = alarm.onceAtMillis?.let { Instant.ofEpochMilli(it).atZone(ZoneId.systemDefault()).toLocalTime() }
+            ?: LocalTime.of(alarm.hour, alarm.minute)
+        rememberTimePickerState(local.hour, local.minute, settings.use24Hour)
     }
-    fun chooseTime(time: LocalTime) {
-        selectedTime = time
+    fun applySelection(parsed: AlarmPhrase) {
+        alarm = alarm.copy(hour = parsed.time.hour, minute = parsed.time.minute,
+            repeatMask = parsed.repeatDays.mask, onceAtMillis = parsed.onceAtMillis)
         pickerRevision++
+        phraseError = null
+        phrase = ""
+        phraseOpen = false
+        focus.clearFocus()
     }
-    fun applyPhrase() {
-        try {
-            val parsed = parseAlarmPhrase(phrase, ZonedDateTime.now())
-            chooseTime(parsed.time)
-            alarm = alarm.copy(repeatMask = parsed.repeatDays.mask, onceAtMillis = parsed.onceAtMillis)
-            phraseError = null
-            phraseOpen = false
-            focus.clearFocus()
-        } catch (e: IllegalArgumentException) {
-            phraseError = e.message
+    fun readPhrase(): AlarmPhrase? = try {
+        parseAlarmPhrase(phrase, ZonedDateTime.now())
+    } catch (e: IllegalArgumentException) {
+        phraseError = e.message
+        null
+    }
+    fun saveDraft() {
+        if (phraseOpen && phrase.isNotBlank()) {
+            val parsed = readPhrase() ?: return
+            applySelection(parsed)
+            onSave(alarm.copy(enabled = true))
+            return
+        }
+        val now = ZonedDateTime.now()
+        val time = LocalTime.of(picker.hour, picker.minute)
+        val onceAt = alarm.onceAtMillis?.let {
+            val original = Instant.ofEpochMilli(it).atZone(now.zone)
+            if (original.hour == time.hour && original.minute == time.minute) it
+            else original.toLocalDate().atTime(time).atZone(now.zone).toInstant().toEpochMilli()
+        }
+        if (onceAt != null && onceAt <= now.toInstant().toEpochMilli()) {
+            phraseError = "예약 시각이 지났어요. 새 시각을 선택하거나 날짜를 지워 주세요."
+        } else {
+            onSave(alarm.copy(hour = time.hour, minute = time.minute, enabled = true, onceAtMillis = onceAt))
         }
     }
-    val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    val scope = rememberCoroutineScope()
-    fun close(then: () -> Unit) { scope.launch { sheet.hide() }.invokeOnCompletion { then() } }
+    val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true,
+        confirmValueChange = { !saving || it != SheetValue.Hidden })
 
     ModalBottomSheet(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!saving) onDismiss() },
         sheetState = sheet,
         containerColor = EarAlarmColors.Sheet,
         dragHandle = { BottomSheetDefaults.DragHandle(color = Color(0xFFBDBDBD)) },
     ) {
         Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()), horizontalAlignment = Alignment.CenterHorizontally) {
-            if (onDelete != null) Row(Modifier.fillMaxWidth().padding(start = 24.dp, end = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text("알람 수정", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, color = EarAlarmColors.TextMuted)
-                IconButton(onClick = { close(onDelete) }) { Icon(AppIcons.Delete, "알람 삭제", tint = EarAlarmColors.TextMuted) }
+            Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(if (initial.id == 0L) "새 알람" else "알람 수정", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
+                TextButton(onClick = { numeric = !numeric }) { Text(if (numeric) "시계로 입력" else "숫자로 입력") }
+                if (onDelete != null) IconButton(onClick = onDelete, enabled = !saving) { Icon(AppIcons.Delete, "알람 삭제", tint = EarAlarmColors.TextMuted) }
             }
-            TextButton(onClick = { phraseOpen = !phraseOpen }) {
+            TextButton(onClick = { phraseOpen = !phraseOpen; phraseError = null }) {
                 Text(if (phraseOpen) "문장 입력 닫기" else "문장으로 설정", color = EarAlarmColors.TealBright)
             }
             if (phraseOpen) {
@@ -122,26 +148,25 @@ fun AlarmEditorSheet(
                         onValueChange = { phrase = it.take(120); phraseError = null },
                         label = { Text("알람 문장") },
                         placeholder = { Text("내일 오전 7시") },
-                        supportingText = { Text(phraseError ?: "평일 오전 7시 · 30분 뒤") },
+                        supportingText = { Text(phraseError ?: "평일 오전 7시 반 · 30분 뒤") },
                         isError = phraseError != null,
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                        keyboardActions = KeyboardActions(onDone = { if (phrase.isNotBlank()) applyPhrase() }),
+                        keyboardActions = KeyboardActions(onDone = { if (phrase.isNotBlank()) readPhrase()?.let(::applySelection) }),
                         modifier = Modifier.fillMaxWidth(),
                     )
-                    TextButton(onClick = ::applyPhrase, enabled = phrase.isNotBlank(), modifier = Modifier.align(Alignment.End)) {
+                    TextButton(onClick = { readPhrase()?.let(::applySelection) }, enabled = phrase.isNotBlank(), modifier = Modifier.align(Alignment.End)) {
                         Text("적용", color = if (phrase.isNotBlank()) EarAlarmColors.TealBright else EarAlarmColors.TextMuted)
                     }
                 }
             }
             Spacer(Modifier.height(8.dp))
-            TimePicker(state = picker, colors = timePickerColors())
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (numeric) TimeInput(state = picker, colors = timePickerColors()) else TimePicker(state = picker, colors = timePickerColors())
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 listOf(15 to "15분 뒤", 30 to "30분 뒤", 60 to "1시간 뒤").forEach { (minutes, label) ->
                     SuggestionChip(
                         onClick = {
-                            chooseTime(LocalTime.now().plusMinutes(minutes.toLong()))
-                            alarm = alarm.copy(onceAtMillis = null)
+                            applySelection(onceAt(ZonedDateTime.now().plusMinutes(minutes.toLong())))
                         },
                         label = { Text(label) },
                         border = BorderStroke(1.dp, EarAlarmColors.Teal),
@@ -173,7 +198,7 @@ fun AlarmEditorSheet(
             AnimatedVisibility(visible = more) {
                 Column(Modifier.fillMaxWidth()) {
                     Column(Modifier.fillMaxWidth().padding(horizontal = 24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             listOf("매일" to RepeatDays.EVERYDAY, "평일" to RepeatDays.WEEKDAYS, "주말" to RepeatDays.WEEKEND).forEach { (label, days) ->
                                 val selected = alarm.repeatDays == days
                                 FilterChip(selected = selected, onClick = { alarm = alarm.copy(repeatMask = if (selected) 0 else days.mask, onceAtMillis = null) }, label = { Text(label) },
@@ -203,38 +228,29 @@ fun AlarmEditorSheet(
             }
             Spacer(Modifier.height(8.dp))
         }
-        Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 16.dp), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+        val feedback = saveError ?: phraseError?.takeUnless { phraseOpen }
+        if (feedback != null) {
+            Text(feedback, Modifier.padding(horizontal = 20.dp), color = MaterialTheme.colorScheme.error,
+                style = MaterialTheme.typography.bodySmall)
+            if (saveError != null && !context.appContainer.scheduler.canSchedule()) {
+                TextButton(onClick = { openExactAlarmSettings(context) }) { Text("정확한 알람 허용") }
+            }
+        }
+        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
             OutlinedButton(
-                onClick = { close(onDismiss) },
+                onClick = onDismiss, enabled = !saving,
                 modifier = Modifier.weight(1f).height(56.dp),
                 shape = RoundedCornerShape(8.dp),
                 border = BorderStroke(1.5.dp, EarAlarmColors.Teal),
                 colors = ButtonDefaults.outlinedButtonColors(contentColor = EarAlarmColors.Text),
             ) { Text("취소", fontSize = 18.sp) }
             Button(
-                // 시간을 고르고 OK를 누르면 꺼져 있던 알람도 켠다.
-                onClick = {
-                    val now = ZonedDateTime.now()
-                    val time = LocalTime.of(picker.hour, picker.minute)
-                    val onceAt = alarm.onceAtMillis?.let {
-                        val original = Instant.ofEpochMilli(it).atZone(now.zone)
-                        if (original.hour == time.hour && original.minute == time.minute) it
-                        else original.toLocalDate().atTime(time)
-                            .atZone(now.zone).toInstant().toEpochMilli()
-                    }
-                    if (onceAt != null && onceAt <= now.toInstant().toEpochMilli()) {
-                        phraseError = "예약 시간이 이미 지났어요. 새 날짜나 시간을 입력해 주세요."
-                        phraseOpen = true
-                    } else {
-                        val result = alarm.copy(hour = time.hour, minute = time.minute, enabled = true, onceAtMillis = onceAt)
-                        close { onSave(result) }
-                    }
-                },
-                enabled = !phraseOpen || phrase.isBlank(),
+                onClick = ::saveDraft,
+                enabled = !saving,
                 modifier = Modifier.weight(1f).height(56.dp),
                 shape = RoundedCornerShape(8.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = EarAlarmColors.Teal, contentColor = Color.White),
-            ) { Text("OK", fontSize = 20.sp) }
+            ) { Text(if (saving) "저장 중…" else "저장", fontSize = 18.sp) }
         }
     }
 }
@@ -245,10 +261,12 @@ private fun DayRow(days: RepeatDays, onChange: (RepeatDays) -> Unit) {
         DayOfWeek.values().forEach { day ->
             val selected = day in days
             Box(
-                Modifier.size(40.dp).clip(CircleShape)
+                Modifier.weight(1f).heightIn(min = 48.dp)
+                    .toggleable(value = selected, role = Role.Checkbox) { onChange(days.toggle(day)) }
+                    .semantics { contentDescription = "${day.shortKoreanName()}요일" }
+                    .padding(horizontal = 2.dp, vertical = 5.dp).clip(CircleShape)
                     .background(if (selected) EarAlarmColors.Teal else Color.Transparent)
-                    .border(1.dp, if (selected) EarAlarmColors.Teal else EarAlarmColors.TextMuted, CircleShape)
-                    .toggleable(value = selected, role = Role.Checkbox) { onChange(days.toggle(day)) },
+                    .border(1.dp, if (selected) EarAlarmColors.Teal else EarAlarmColors.TextMuted, CircleShape),
                 contentAlignment = Alignment.Center,
             ) {
                 Text(day.shortKoreanName(), color = when {

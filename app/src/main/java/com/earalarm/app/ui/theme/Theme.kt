@@ -8,16 +8,16 @@ import androidx.compose.ui.graphics.Color
 
 /** 기본 시계 앱처럼 짙은 회색 바탕 + 청록 포인트 */
 object EarAlarmColors {
-    val Background = Color(0xFF2B2B2B)
-    val Sheet = Color(0xFF424242)
-    val Dial = Color(0xFF4B4B4B)
-    val Field = Color(0xFF505050)
-    val Teal = Color(0xFF00897B)
-    val TealDark = Color(0xFF1E6B63)
-    val TealBright = Color(0xFF1DD8C3)
-    val Text = Color(0xFFECE7EE)
-    val TextMuted = Color(0xFF9E9E9E)
-    val SwitchOff = Color(0xFF8E8C94)
+    val Background = Color(0xFF111A1B)
+    val Sheet = Color(0xFF202E30)
+    val Dial = Color(0xFF293B3D)
+    val Field = Color(0xFF304345)
+    val Teal = Color(0xFF00766D)
+    val TealDark = Color(0xFF15554F)
+    val TealBright = Color(0xFF69E3CC)
+    val Text = Color(0xFFF0F6F4)
+    val TextMuted = Color(0xFFB0C1BE)
+    val SwitchOff = Color(0xFF92A5A1)
     val ConnectedContainer = Color(0xFF173C38)
     val ConnectedContent = TealBright
     val DisconnectedContainer = Color(0xFF45351F)
@@ -25,8 +25,8 @@ object EarAlarmColors {
 }
 
 private val DarkColors = darkColorScheme(
-    primary = EarAlarmColors.Teal,
-    onPrimary = Color.White,
+    primary = EarAlarmColors.TealBright,
+    onPrimary = Color(0xFF073B32),
     primaryContainer = EarAlarmColors.TealDark,
     onPrimaryContainer = Color.White,
     secondary = EarAlarmColors.TealBright,
@@ -39,16 +39,16 @@ private val DarkColors = darkColorScheme(
     onSurface = EarAlarmColors.Text,
     surfaceVariant = EarAlarmColors.Field,
     onSurfaceVariant = Color(0xFFC9C5CC),
-    surfaceContainerLowest = Color(0xFF242424),
-    surfaceContainerLow = Color(0xFF323232),
-    surfaceContainer = Color(0xFF383838),
+    surfaceContainerLowest = Color(0xFF0C1414),
+    surfaceContainerLow = Color(0xFF182224),
+    surfaceContainer = Color(0xFF1C2829),
     surfaceContainerHigh = EarAlarmColors.Sheet,
     surfaceContainerHighest = EarAlarmColors.Dial,
     inverseSurface = Color(0xFFE6E1E5),
     inverseOnSurface = Color(0xFF313033),
     inversePrimary = EarAlarmColors.TealBright,
     outline = Color(0xFF8B8B8B),
-    outlineVariant = Color(0xFF555555),
+    outlineVariant = Color(0xFF405452),
     error = Color(0xFFFFB4AB),
 )
 

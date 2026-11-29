@@ -6,9 +6,15 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.os.SystemClock
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
@@ -21,6 +27,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -28,6 +35,13 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -38,163 +52,184 @@ import androidx.compose.ui.unit.min
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.earalarm.app.appContainer
-import com.earalarm.app.audio.EarphoneState
 import com.earalarm.app.data.model.AlarmSettings
 import com.earalarm.app.data.settings.MAX_TIMER_MINUTES
-import com.earalarm.app.ui.components.CircleButton
-import com.earalarm.app.ui.components.splitTime
+import com.earalarm.app.ui.components.clockText
 import com.earalarm.app.ui.theme.AppIcons
 import com.earalarm.app.ui.theme.EarAlarmColors
 import kotlinx.coroutines.delay
 import java.time.Instant
-import java.time.LocalTime
 import java.time.ZoneId
 
+
+@OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
-fun TimerScreen(earphone: EarphoneState, settings: AlarmSettings, run: (suspend () -> Unit) -> Unit) {
+fun TimerScreen(settings: AlarmSettings, visible: Boolean, run: (suspend () -> Unit) -> Unit) {
     val context = LocalContext.current
     val app = context.appContainer
     val scheduler = app.scheduler
     val haptic = LocalHapticFeedback.current
-    // -1: 저장된 마지막 시간을 아직 읽지 않음
-    var minutes by rememberSaveable { mutableIntStateOf(-1) }
-    LaunchedEffect(Unit) { if (minutes < 0) minutes = app.settingsRepository.current().timerMinutes }
-    var timer by remember { mutableStateOf(scheduler.timerState()) }
-    val (remaining, total, deadline) = timer
+    var draftMinutes by rememberSaveable { mutableStateOf<Int?>(null) }
+    val minutes = draftMinutes ?: settings.timerMinutes
+    var typing by rememberSaveable { mutableStateOf(false) }
+    val timer by scheduler.timerChanges.collectAsStateWithLifecycle(remember(scheduler) { scheduler.timerState() })
     val running = timer.running
+    val active = running || timer.remaining > 0
     var now by remember { mutableStateOf(Instant.now()) }
+    var elapsed by remember { mutableLongStateOf(SystemClock.elapsedRealtime()) }
     var clockRevision by remember { mutableIntStateOf(0) }
+    val owner = LocalLifecycleOwner.current
     DisposableEffect(context) {
-        val clockChanges = object : BroadcastReceiver() {
+        val changes = object : BroadcastReceiver() {
             override fun onReceive(context: Context, intent: Intent) { clockRevision++ }
         }
         val filter = IntentFilter().apply {
             addAction(Intent.ACTION_TIME_CHANGED)
             addAction(Intent.ACTION_TIMEZONE_CHANGED)
         }
-        ContextCompat.registerReceiver(context, clockChanges, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
-        onDispose { context.unregisterReceiver(clockChanges) }
+        ContextCompat.registerReceiver(context, changes, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+        onDispose { context.unregisterReceiver(changes) }
     }
-    val scheduledFinish = remember(deadline, clockRevision) {
+    val deadline = timer.deadlineElapsedRealtime
+    val finish = remember(deadline, clockRevision, visible) {
         deadline?.let { finishInstant(Instant.now(), SystemClock.elapsedRealtime(), it) }
     }
-    LaunchedEffect(Unit) {
-        while (true) {
-            timer = scheduler.timerState()
-            now = Instant.now()
-            delay(200)
-        }
-    }
-    val active = running || remaining > 0
-    val shown = minutes.coerceAtLeast(0)
-    var typing by remember { mutableStateOf(false) }
-    fun add(delta: Int) {
-        if (active) run { scheduler.adjustTimer(delta * 60_000L) }
-        else { minutes = (shown + delta).coerceIn(0, MAX_TIMER_MINUTES) }
-    }
-
-    Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
-        BoxWithConstraints(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-            val diameter = min(min(maxWidth - 56.dp, maxHeight - 32.dp), 400.dp).coerceAtLeast(160.dp)
-            val progress = if (active && total > 0) remaining.toFloat() / total else 1f
-            val end = scheduledFinish ?: now.plusMillis(if (active) remaining else shown * 60_000L)
-            val localEnd = end.atZone(ZoneId.systemDefault()).toLocalTime()
-            TimerRing(diameter, progress, dimTrack = active, onClick = if (active) null else ({ typing = true })) {
-                TimerCenter(diameter, active, running, remaining, shown, localEnd, earphone, settings)
+    LaunchedEffect(timer, visible, owner, clockRevision, minutes) {
+        if (!visible) return@LaunchedEffect
+        owner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            while (true) {
+                elapsed = SystemClock.elapsedRealtime()
+                now = Instant.now()
+                val remaining = timer.remainingAt(elapsed)
+                // Change the display on the next visible second (or finish-time minute).
+                val wait = if (running) {
+                    if (remaining > 0) (remaining - 1) % 1000 + 1 else 1000
+                } else {
+                    val end = now.toEpochMilli() + if (active) remaining else minutes * 60_000L
+                    60_000 - Math.floorMod(end, 60_000L)
+                }
+                delay(wait)
             }
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(20.dp)) {
-            listOf(10, 5, 1).forEach { value ->
-                CircleButton(onClick = { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove); add(value) }, contentDescription = "${value}분 더하기", onLongClick = { add(-value) }) {
-                    Text("+$value", fontSize = 30.sp)
+    }
+    val remaining = timer.remainingAt(elapsed)
+    val end = finish ?: now.plusMillis(if (active) remaining else minutes * 60_000L)
+    val endTime = clockText(end.atZone(ZoneId.systemDefault()).toLocalTime(), settings.use24Hour, seconds = running)
+    fun adjust(delta: Int) {
+        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        if (active) run { scheduler.adjustTimer(delta * 60_000L) }
+        else draftMinutes = (minutes + delta).coerceIn(0, MAX_TIMER_MINUTES)
+    }
+
+    BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        val diameter = min(min(maxWidth - 56.dp, maxHeight - 174.dp), 366.dp).coerceAtLeast(180.dp)
+        val viewportHeight = maxHeight
+        Column(
+            Modifier.widthIn(max = 480.dp).fillMaxWidth().verticalScroll(rememberScrollState())
+                .heightIn(min = viewportHeight).padding(horizontal = 16.dp, vertical = 14.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Spacer(Modifier.weight(1f))
+            TimerRing(diameter, if (active && timer.total > 0) remaining.toFloat() / timer.total else 1f,
+                dimTrack = active, onClick = if (active) null else ({ typing = true })) {
+                TimerReadout(diameter, active, running, remaining, minutes, endTime)
+            }
+            Spacer(Modifier.weight(1f))
+            Spacer(Modifier.height(12.dp))
+            FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                listOf(-1, 1, 5, 10).forEach { delta ->
+                    val enabled = if (active) timer.canAdjust(remaining, delta * 60_000L)
+                        else if (delta < 0) minutes > 0 else minutes < MAX_TIMER_MINUTES
+                    val label = if (delta < 0) "1분 빼기" else "${delta}분 더하기"
+                    val longPress = delta > 0 && (if (active) timer.canAdjust(remaining, -delta * 60_000L) else minutes > 0)
+                    Surface(shape = RoundedCornerShape(14.dp), color = EarAlarmColors.Sheet) {
+                        Box(Modifier.heightIn(min = 48.dp).widthIn(min = 56.dp).combinedClickable(
+                            enabled = enabled || longPress, role = Role.Button, onClickLabel = label,
+                            onLongClickLabel = if (longPress) "${delta}분 빼기" else null,
+                            onLongClick = if (longPress) ({ adjust(-delta) }) else null,
+                            onClick = { if (enabled) adjust(delta) },
+                        ).padding(horizontal = 10.dp).semantics { contentDescription = label },
+                            contentAlignment = Alignment.Center) {
+                            Text(if (delta < 0) "−1분" else "+${delta}분",
+                                color = if (enabled) EarAlarmColors.Text else EarAlarmColors.TextMuted.copy(alpha = .6f))
+                        }
+                    }
+                }
+            }
+            Spacer(Modifier.height(12.dp))
+            Row(Modifier.widthIn(max = 350.dp).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedButton(onClick = { if (active) run { scheduler.resetTimer() } else draftMinutes = 0 },
+                    modifier = Modifier.weight(1f).heightIn(min = 52.dp), enabled = active || minutes > 0) {
+                    Text(if (active) "타이머 취소" else "초기화")
+                }
+                Button(onClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    run {
+                        when {
+                            running -> scheduler.pauseTimer()
+                            active -> scheduler.resumeTimer()
+                            else -> { scheduler.startTimer(minutes * 60_000L); app.settingsRepository.setTimerMinutes(minutes) }
+                        }
+                    }
+                }, modifier = Modifier.weight(1.35f).heightIn(min = 52.dp), enabled = (active && remaining > 0) || (!active && minutes > 0)) {
+                    Icon(if (running) AppIcons.Pause else AppIcons.Play, null, Modifier.size(20.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(when { running -> "일시정지"; active -> "계속하기"; else -> "시작" })
                 }
             }
         }
-        Spacer(Modifier.height(20.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(20.dp)) {
-            CircleButton(
-                onClick = { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove); run {
-                    when {
-                        running -> scheduler.pauseTimer()
-                        active -> scheduler.startTimer(remaining)
-                        else -> { scheduler.startTimer(shown * 60_000L); app.settingsRepository.setTimerMinutes(shown) }
-                    }
-                } },
-                contentDescription = if (running) "일시정지" else if (active) "계속" else "시작",
-                filled = true, enabled = active || shown > 0,
-            ) { Icon(if (running) AppIcons.Pause else AppIcons.Play, null, Modifier.size(32.dp)) }
-            CircleButton(
-                onClick = { if (active) run { scheduler.resetTimer() } else { minutes = 0 } },
-                contentDescription = if (active) "타이머 취소" else "시간 지우기",
-                enabled = active || shown > 0,
-            ) { Icon(AppIcons.Close, null, Modifier.size(32.dp)) }
-        }
-        Text(
-            if (active) "+ 버튼으로 시간 연장 · 길게 누르면 빼기" else "가운데를 누르면 직접 입력 · 길게 누르면 빼기",
-            Modifier.padding(top = 16.dp, bottom = 20.dp), color = EarAlarmColors.TextMuted, fontSize = 13.sp,
-        )
     }
-    if (typing) MinutesDialog(shown, onDismiss = { typing = false }) { minutes = it; typing = false }
+    if (typing && !active) MinutesDialog(minutes, onDismiss = { typing = false }) { draftMinutes = it; typing = false }
+}
+
+@Composable
+private fun TimerReadout(diameter: Dp, active: Boolean, running: Boolean, remaining: Long, minutes: Int, endTime: String) {
+    val unit = with(LocalDensity.current) { diameter.toSp() }
+    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        Text(when { running -> "남은 시간"; active -> "일시정지"; else -> "눌러서 시간 입력" },
+            color = EarAlarmColors.TealBright, style = MaterialTheme.typography.labelLarge)
+        val seconds = (remaining + 999) / 1000
+        val digits = when {
+            !active -> minutes.toString()
+            seconds >= 3600 -> "%d:%02d:%02d".format(seconds / 3600, seconds / 60 % 60, seconds % 60)
+            else -> "%d:%02d".format(seconds / 60, seconds % 60)
+        }
+        val size = unit * when { digits.length >= 7 -> 0.145f; digits.length >= 4 -> 0.19f; else -> 0.24f }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(digits, Modifier.alignByBaseline(), fontSize = size, lineHeight = size * 1.12f,
+                fontWeight = FontWeight.Medium, style = TextStyle(fontFeatureSettings = "tnum"))
+            if (!active) Text("분", Modifier.alignByBaseline().padding(start = 4.dp), fontSize = unit * 0.075f)
+        }
+        if (active || minutes > 0) {
+            Text(if (active && !running) "재개 시 $endTime 종료" else "$endTime 종료",
+                color = EarAlarmColors.TextMuted, fontSize = maxOf(12f, unit.value * 0.049f).sp)
+        }
+    }
 }
 
 @Composable
 private fun TimerRing(diameter: Dp, progress: Float, dimTrack: Boolean, onClick: (() -> Unit)?, content: @Composable () -> Unit) {
-    Box(
-        Modifier.size(diameter).clip(CircleShape)
-            .then(if (onClick != null) Modifier.clickable(onClickLabel = "시간 직접 입력", role = Role.Button, onClick = onClick) else Modifier),
-        contentAlignment = Alignment.Center,
-    ) {
+    Box(Modifier.size(diameter).clip(CircleShape).background(EarAlarmColors.Sheet.copy(alpha = 0.62f))
+        .then(if (onClick != null) Modifier.clickable(onClickLabel = "시간 직접 입력", role = Role.Button, onClick = onClick) else Modifier),
+        contentAlignment = Alignment.Center) {
         Canvas(Modifier.fillMaxSize()) {
-            val stroke = 9.dp.toPx()
+            val stroke = 5.dp.toPx()
             val inset = stroke / 2
-            val arcSize = Size(size.width - stroke, size.height - stroke)
-            if (dimTrack) drawArc(EarAlarmColors.Teal.copy(alpha = 0.22f), 0f, 360f, false, Offset(inset, inset), arcSize, style = Stroke(stroke))
-            drawArc(EarAlarmColors.Teal, -90f, 360f * progress.coerceIn(0f, 1f), false, Offset(inset, inset), arcSize,
-                style = Stroke(stroke, cap = if (progress < 1f) StrokeCap.Round else StrokeCap.Butt))
+            val arc = Size(size.width - stroke, size.height - stroke)
+            if (dimTrack) drawArc(EarAlarmColors.Field, 0f, 360f, false, Offset(inset, inset), arc, style = Stroke(stroke))
+            drawArc(EarAlarmColors.TealBright, -90f, 360f * progress.coerceIn(0f, 1f), false,
+                Offset(inset, inset), arc, style = Stroke(stroke, cap = StrokeCap.Round))
         }
         content()
     }
 }
 
-@Composable
-private fun TimerCenter(diameter: Dp, active: Boolean, running: Boolean, remaining: Long, minutes: Int, end: LocalTime,
-                        earphone: EarphoneState, settings: AlarmSettings) {
-    // 원 크기에 맞춰 글자 크기를 정한다. 시스템 글꼴 크기와 무관하게 원 안에 들어가도록 dp 기준
-    val unit = with(LocalDensity.current) { diameter.toSp() }
-    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-        if (active) {
-            val s = (remaining + 999) / 1000
-            val text = if (s >= 3600) "%d:%02d:%02d".format(s / 3600, s / 60 % 60, s % 60) else "%d:%02d".format(s / 60, s % 60)
-            Text(text, fontSize = unit * if (s >= 3600) 0.16f else 0.2f, color = EarAlarmColors.Text)
-        } else Row {
-            Text("$minutes", Modifier.alignByBaseline(), fontSize = unit * if (minutes >= 100) 0.2f else 0.24f, color = EarAlarmColors.Text)
-            Text(" min", Modifier.alignByBaseline(), fontSize = unit * 0.11f, color = EarAlarmColors.Text)
-        }
-        Spacer(Modifier.height(6.dp))
-        val connected = earphone is EarphoneState.Connected
-        val (time, period) = splitTime(end, settings.use24Hour, seconds = running)
-        val alpha = if (active && !running) 0.45f else 1f
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Icon(
-                if (connected) AppIcons.Headphones else AppIcons.SpeakerOff,
-                contentDescription = if (connected) "이어폰으로 울림" else "이어폰 없음",
-                Modifier.size(with(LocalDensity.current) { (unit * 0.085f).toDp() }),
-                tint = (if (connected) EarAlarmColors.Text else EarAlarmColors.DisconnectedContent).copy(alpha = alpha),
-            )
-            Spacer(Modifier.width(8.dp))
-            Row {
-                Text(time, Modifier.alignByBaseline(), fontSize = unit * 0.075f, color = EarAlarmColors.Text.copy(alpha = alpha))
-                if (period.isNotEmpty()) Text(" $period", Modifier.alignByBaseline(), fontSize = unit * 0.055f, color = EarAlarmColors.Text.copy(alpha = alpha))
-            }
-        }
-        if (active && !running) Text("일시정지됨", Modifier.padding(top = 4.dp), color = EarAlarmColors.TextMuted, fontSize = 14.sp)
-    }
-}
-
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun MinutesDialog(initial: Int, onDismiss: () -> Unit, onConfirm: (Int) -> Unit) {
     val start = if (initial > 0) initial.toString() else ""
-    var text by remember { mutableStateOf(TextFieldValue(start, TextRange(0, start.length))) }
+    var text by rememberSaveable(stateSaver = TextFieldValue.Saver) { mutableStateOf(TextFieldValue(start, TextRange(0, start.length))) }
     val focus = remember { FocusRequester() }
     LaunchedEffect(Unit) { focus.requestFocus() }
     val value = text.text.toIntOrNull() ?: 0
@@ -212,14 +247,14 @@ private fun MinutesDialog(initial: Int, onDismiss: () -> Unit, onConfirm: (Int) 
                     keyboardActions = KeyboardActions(onDone = { if (value > 0) onConfirm(value) }),
                     modifier = Modifier.fillMaxWidth().focusRequester(focus),
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     listOf(5, 15, 30, 60).forEach { preset ->
                         SuggestionChip(onClick = { onConfirm(preset) }, label = { Text("${preset}분") })
                     }
                 }
             }
         },
-        confirmButton = { TextButton(onClick = { onConfirm(value) }, enabled = value > 0) { Text("확인", color = EarAlarmColors.TealBright) } },
+        confirmButton = { TextButton(onClick = { onConfirm(value) }, enabled = value > 0) { Text("적용") } },
         dismissButton = { TextButton(onClick = onDismiss) { Text("취소", color = EarAlarmColors.TextMuted) } },
     )
 }

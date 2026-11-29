@@ -31,6 +31,7 @@ enum class ConnectionType(@StringRes val labelRes: Int) {
 
 sealed interface EarphoneState {
     data object Disconnected : EarphoneState
+    data object BluetoothPermissionNeeded : EarphoneState
 
     /** [deviceName]은 블루투스 기기 이름(예: Galaxy Buds2). 유선·USB는 null */
     data class Connected(val type: ConnectionType, val deviceName: String?) : EarphoneState
@@ -51,14 +52,14 @@ class EarphoneDetector(context: Context) {
         add(AudioDeviceInfo.TYPE_HEARING_AID)
     }
 
-    fun outputs(): List<AudioDeviceInfo> {
-        return audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
-            .filter { device ->
+    fun outputs(): List<AudioDeviceInfo> = personalOutputs(audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS))
+
+    private fun personalOutputs(devices: Array<AudioDeviceInfo>): List<AudioDeviceInfo> =
+        devices.filter { device ->
                 device.isSink && device.type in earphoneTypes &&
                     (device.type != AudioDeviceInfo.TYPE_BLUETOOTH_A2DP || isBluetoothHeadphone(device.address))
             }
             .sortedBy { earphoneTypes.indexOf(it.type) }
-    }
 
     @SuppressLint("MissingPermission") // Checked below, and revocation during lookup is handled.
     private fun isBluetoothHeadphone(address: String): Boolean {
@@ -79,7 +80,14 @@ class EarphoneDetector(context: Context) {
     fun refresh() { refreshes.tryEmit(Unit) }
 
     fun currentState(): EarphoneState {
-        val device = outputs().firstOrNull() ?: return EarphoneState.Disconnected
+        val devices = audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+        val device = personalOutputs(devices).firstOrNull()
+        if (device == null) {
+            val needsPermission = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                app.checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED &&
+                devices.any { it.isSink && it.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP }
+            return if (needsPermission) EarphoneState.BluetoothPermissionNeeded else EarphoneState.Disconnected
+        }
         val type = device.connectionType()
         val name = if (type == ConnectionType.BLUETOOTH) {
             runCatching { device.productName?.toString()?.takeIf { it.isNotBlank() } }.getOrNull()

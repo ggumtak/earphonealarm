@@ -6,12 +6,15 @@ import android.os.Looper
 import android.os.SystemClock
 import android.widget.Toast
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.earalarm.app.appContainer
+import com.earalarm.app.audio.EarphoneState
 import com.earalarm.app.audio.EarphonePlayback
 import com.earalarm.app.data.model.SoundRef
 import com.earalarm.app.service.AlarmForegroundService
@@ -56,7 +59,9 @@ class SoundPreview(context: Context) {
         val now = SystemClock.elapsedRealtime()
         if (lastHint?.let { now - it < 3000 } == true) return
         lastHint = now
-        Toast.makeText(app, "이어폰을 연결하면 미리 들을 수 있어요", Toast.LENGTH_SHORT).show()
+        val needsPermission = app.appContainer.earphoneDetector.currentState() == EarphoneState.BluetoothPermissionNeeded
+        val message = if (needsPermission) "설정에서 주변 기기 권한을 허용해 주세요" else "이어폰을 연결하면 미리 들을 수 있어요"
+        Toast.makeText(app, message, Toast.LENGTH_SHORT).show()
     }
 
     private companion object { const val AUTO_STOP_MS = 6000L }
@@ -67,6 +72,9 @@ class SoundPreview(context: Context) {
 fun rememberSoundPreview(): SoundPreview {
     val context = LocalContext.current
     val preview = remember { SoundPreview(context) }
+    LaunchedEffect(preview) {
+        AlarmForegroundService.active.collect { if (it != null) preview.stop() }
+    }
     val owner = LocalLifecycleOwner.current
     DisposableEffect(owner, preview) {
         val observer = LifecycleEventObserver { _, event ->
